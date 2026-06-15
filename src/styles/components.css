@@ -165,8 +165,8 @@
 }
 
 .code-tab-btn.active {
-    color: #ffffff;
-    border-bottom-color: #007acc;
+    color: #4dc9ff;
+    border-bottom-color: #4dc9ff;
 }
 
 .code-content {
@@ -249,6 +249,25 @@
     font-size: 0.8rem;
 }
 
+/* A checkbox must not stretch to fill the row (flex:1 would float the box
+   centered in a full-width control); keep it intrinsic size, left-aligned
+   right after its label. margin-right:auto consumes the leftover row width. */
+.data-input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+    margin: 0 auto 0 0;
+    padding: 0;
+}
+
+/* A number rarely needs the full row; keep it compact and left-aligned, with
+   the leftover row width pushed to the right (margin-right:auto). */
+.data-input[type="number"] {
+    flex: 0 0 auto;
+    width: 120px;
+    margin-right: auto;
+}
+
 .preview-iframe {
     width: 100%;
     height: 100%;
@@ -269,8 +288,10 @@
 }
 
 .template-list-container {
-    max-height: 300px;
-    overflow-y: auto;
+    /* The panel's .template-list-content is the single scroll area; do not add a
+       second nested scrollbar here. */
+    display: flex;
+    flex-direction: column;
 }
 
 .template-item {
@@ -517,4 +538,441 @@
     color: var(--text-secondary);
     font-size: 0.8rem;
     margin-top: 4px;
+}
+
+/* Collapsible property sections */
+.property-section-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin: 0 0 8px 0;
+    padding: 4px 0;
+    background: none;
+    border: none;
+    color: #4dc9ff;
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+}
+
+.property-section-header:hover {
+    color: #ffffff;
+}
+
+.property-section-header .section-caret {
+    font-size: 0.7rem;
+    color: #909090;
+    transition: transform 0.15s ease;
+}
+
+.property-section.collapsed .section-caret {
+    transform: rotate(-90deg);
+}
+
+.property-section.collapsible.collapsed > :not(.property-section-header) {
+    display: none;
+}
+
+.property-section-header:focus-visible {
+    outline: 2px solid #007acc;
+    outline-offset: 2px;
+}
+
+/* Data Inputs editor */
+.data-input-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 14px;
+}
+
+.data-input-row {
+    border: 1px solid #404040;
+    border-radius: 4px;
+    padding: 12px;
+    background-color: #232323;
+}
+
+.data-input-helper {
+    font-size: 0.75rem;
+    color: #b0b0b0;
+    margin: 0 0 10px 0;
+}
+
+.data-input-helper,
+.data-input-row .data-input-key {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+.data-input-error {
+    color: #ff8a80;
+    font-size: 0.75rem;
+    margin: 5px 0 0 0;
+}
+
+.data-input-note {
+    font-size: 0.75rem;
+    color: #909090;
+    margin: 8px 0 0 0;
+    font-style: italic;
+}
+
+.data-input-empty {
+    font-size: 0.8rem;
+    color: #b0b0b0;
+    margin: 0 0 12px 0;
+}
+
+.data-input-checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: #e0e0e0;
+}
+
+.btn-add-data-input,
+.btn-remove-data-input,
+.btn-insert-data-input {
+    padding: 8px 12px;
+    border: 1px solid #404040;
+    border-radius: 3px;
+    background-color: #2d2d2d;
+    color: #e0e0e0;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.btn-add-data-input:hover,
+.btn-remove-data-input:hover,
+.btn-insert-data-input:hover {
+    background-color: #383838;
+    border-color: #007acc;
+}
+
+.btn-remove-data-input {
+    margin-top: 4px;
+}
+
+.insert-data-input-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.insert-data-input-row select {
+    flex: 1;
+}
+
+/* Keyboard focus visibility for the new interactive controls (WCAG 2.1 AA). */
+.btn-add-data-input:focus-visible,
+.btn-remove-data-input:focus-visible,
+.btn-insert-data-input:focus-visible,
+.data-input-row .property-input:focus-visible,
+.insert-data-input-row .property-input:focus-visible {
+    outline: 2px solid #007acc;
+    outline-offset: 2px;
+}
+
+/* Element properties: header row with title + delete, and the back link. */
+.element-properties-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.element-properties-header h4 {
+    margin: 0;
+}
+
+.back-to-template {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding: 4px 8px;
+    border: 1px solid #404040;
+    border-radius: 3px;
+    background-color: transparent;
+    color: #b0b0b0;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.back-to-template:hover {
+    background-color: #2d2d2d;
+    color: #e0e0e0;
+    border-color: #007acc;
+}
+
+.btn-delete-element {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid #404040;
+    border-radius: 3px;
+    background-color: #2d2d2d;
+    color: #e0a0a0;
+    cursor: pointer;
+}
+
+.btn-delete-element:hover {
+    background-color: #4a2222;
+    border-color: #dc3545;
+    color: #ffffff;
+}
+
+.back-to-template:focus-visible,
+.btn-delete-element:focus-visible {
+    outline: 2px solid #007acc;
+    outline-offset: 2px;
+}
+
+/* Live data section */
+.live-data-status {
+    font-size: 0.75rem;
+    color: #b0b0b0;
+    margin: 8px 0 0 0;
+    line-height: 1.4;
+}
+
+.live-data-fields-hint {
+    font-size: 0.75rem;
+    color: #b0b0b0;
+    margin: 6px 0 0 0;
+    line-height: 1.4;
+}
+
+.live-data-mapping {
+    margin-top: 12px;
+    border-top: 1px solid #404040;
+    padding-top: 12px;
+}
+
+.live-data-map-row {
+    margin-bottom: 10px;
+}
+
+.live-data-map-row > label {
+    display: block;
+    font-size: 0.8rem;
+    color: #e0e0e0;
+    margin-bottom: 4px;
+}
+
+.live-data-map-controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.live-data-map-controls .property-input {
+    flex: 1;
+}
+
+.live-data-pill {
+    font-size: 0.7rem;
+    padding: 2px 8px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+
+.live-data-pill-fed {
+    background-color: #14422f;
+    color: #6fe0a8;
+    border: 1px solid #2f7a55;
+}
+
+.live-data-pill-manual {
+    background-color: #2d2d2d;
+    color: #b0b0b0;
+    border: 1px solid #404040;
+}
+
+.live-data-badge {
+    display: inline-block;
+    font-size: 0.7rem;
+    padding: 1px 7px;
+    margin-left: 6px;
+    border-radius: 10px;
+    background-color: #14422f;
+    color: #6fe0a8;
+    border: 1px solid #2f7a55;
+    vertical-align: middle;
+}
+
+.property-input[readonly] {
+    background-color: #1c1c1c;
+    color: #b0b0b0;
+    cursor: not-allowed;
+}
+
+.live-data-map-controls .property-input:focus-visible,
+.live-data-body .property-input:focus-visible {
+    outline: 2px solid #007acc;
+    outline-offset: 2px;
+}
+
+[aria-invalid="true"] {
+    border-color: #ff8a80 !important;
+}
+
+/* Image file picker (GAP-E). The native file input is hidden but kept in the
+   DOM and focusable so the button click forwards to it; the button is the
+   visible, labelled control. */
+.image-file-row {
+    margin-top: 8px;
+}
+
+.btn-choose-image-file {
+    padding: 8px 12px;
+    border: 1px solid #404040;
+    border-radius: 3px;
+    background-color: #2d2d2d;
+    color: #e0e0e0;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.btn-choose-image-file:hover {
+    background-color: #383838;
+    border-color: #007acc;
+}
+
+.btn-choose-image-file:focus-visible,
+.image-file-input:focus-visible {
+    outline: 2px solid #007acc;
+    outline-offset: 2px;
+}
+
+/* Visually hide the file input but keep it operable and reachable. */
+.image-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.image-file-note {
+    margin-top: 6px;
+    font-size: 0.78rem;
+    color: #b0b0b0;
+}
+
+.image-file-note:empty {
+    margin-top: 0;
+}
+
+.image-file-note-error {
+    color: #ff8a80;
+}
+
+.image-file-note-warn {
+    color: #ffce54;
+}
+
+/* ---- Multi-step authoring (GAP-C) ---- */
+.step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+}
+.step-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid #404040;
+    border-radius: 4px;
+    background-color: #2b2b2b;
+    padding: 2px 4px 2px 2px;
+}
+.step-row.active {
+    border-color: #007acc;
+    background-color: #2f3a44;
+}
+.step-select {
+    flex: 1;
+    text-align: left;
+    background: none;
+    border: none;
+    color: #e0e0e0;
+    cursor: pointer;
+    padding: 6px 8px;
+    border-radius: 3px;
+    font-size: 0.85rem;
+}
+.step-select:hover {
+    color: #ffffff;
+}
+.step-index {
+    display: inline-block;
+    min-width: 1.4em;
+    color: #4dc9ff;
+    font-weight: bold;
+}
+.step-row-actions {
+    display: flex;
+    gap: 2px;
+}
+.step-btn {
+    background-color: #333333;
+    border: 1px solid #404040;
+    color: #c8c8c8;
+    border-radius: 3px;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    line-height: 1;
+}
+.step-btn:hover:not(:disabled) {
+    background-color: #3c3c3c;
+    color: #ffffff;
+}
+.step-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.step-btn-danger:hover:not(:disabled) {
+    border-color: #c0504d;
+    color: #ff9b97;
+}
+.step-editor {
+    border-top: 1px solid #383838;
+    padding-top: 10px;
+    margin-top: 4px;
+}
+.step-visible-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.step-visible-row {
+    font-size: 0.85rem;
+}
+.step-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+}
+.step-nav-indicator {
+    font-size: 0.85rem;
+    color: #c8c8c8;
+}
+
+.image-file-note-ok {
+    color: #8bc98b;
 }

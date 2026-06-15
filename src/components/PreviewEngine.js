@@ -71,7 +71,9 @@ export class PreviewEngine {
         this.previewFrame.className = 'preview-container-div';
         this.previewFrame.style.width = '100%';
         this.previewFrame.style.height = '100%';
-        this.previewFrame.style.backgroundColor = '#000000';
+        // Transparent so the gray .preview-frame surround shows around the black
+        // broadcast frame; the broadcast frame itself supplies its own black.
+        this.previewFrame.style.backgroundColor = 'transparent';
         this.previewFrame.style.position = 'relative';
         this.previewFrame.style.overflow = 'hidden';
         
@@ -83,7 +85,6 @@ export class PreviewEngine {
         // Preview control buttons
         const playBtn = this.container.querySelector('#play-preview');
         const stopBtn = this.container.querySelector('#stop-preview');
-        const updateBtn = this.container.querySelector('#update-preview');
 
         if (playBtn) {
             playBtn.addEventListener('click', () => this.play());
@@ -92,28 +93,62 @@ export class PreviewEngine {
         if (stopBtn) {
             stopBtn.addEventListener('click', () => this.stop());
         }
-
-        if (updateBtn) {
-            updateBtn.addEventListener('click', () => this.update());
-        }
+        // No manual Update button: data-input edits update the preview live
+        // (see renderDataInputs), and element edits update it via the
+        // elementUpdated event.
     }
 
     render() {
         try {
+            // Cancel any setup scheduled by a previous render so it cannot fire
+            // against a stale frame after a fast template switch.
+            if (this.setupTimeoutId) {
+                clearTimeout(this.setupTimeoutId);
+                this.setupTimeoutId = null;
+            }
+
             const template = this.templateManager.getCurrentTemplate();
             if (!template) {
+                this.teardownComponent();
+                this.updateControlButtons();
+                this.currentTemplate = null;
                 this.renderEmptyState();
                 return;
             }
 
+            // When the selected template actually changes, drop the previous
+            // template's preview data so its keys do not leak into the new one.
+            // renderDataInputs repopulates from the new template's schema.
+            const previousId = this.currentTemplate && this.currentTemplate.manifest.id;
+            if (previousId !== template.manifest.id) {
+                this.previewData = {};
+            }
+
+            // Tear down the previous template's component synchronously, before
+            // scheduling setup, so play state and the old component never
+            // straddle a template switch.
+            this.teardownComponent();
+            this.updateControlButtons();
+
             this.currentTemplate = template;
             this.renderDataInputs();
-            
-            // Add a small delay to ensure DOM is ready
-            setTimeout(() => {
+
+            // Add a small delay to ensure DOM is ready. Store the handle and
+            // clear any previously scheduled setup so a fast template switch
+            // (or select-then-play) cannot run setup against a stale template.
+            if (this.setupTimeoutId) {
+                clearTimeout(this.setupTimeoutId);
+            }
+            const scheduledForId = template.manifest.id;
+            this.setupTimeoutId = setTimeout(() => {
+                this.setupTimeoutId = null;
+                // Bail if the selected template changed while we were waiting.
+                if (!this.currentTemplate || this.currentTemplate.manifest.id !== scheduledForId) {
+                    return;
+                }
                 this.setupPreviewDocument();
             }, 50);
-            
+
         } catch (error) {
             this.showPreviewError('Failed to render preview');
         }
@@ -148,45 +183,123 @@ export class PreviewEngine {
             return;
         }
 
-        // Initialize preview data with default values
+        // Initialize preview data with default values. Use a presence check so
+        // falsy defaults (0, false, '') survive instead of collapsing to ''.
         Object.entries(schema.properties).forEach(([key, prop]) => {
             if (this.previewData[key] === undefined) {
-                this.previewData[key] = prop.default || '';
+                this.previewData[key] = (prop.default !== undefined && prop.default !== null)
+                    ? prop.default
+                    : '';
             }
         });
 
 
-        const inputsHtml = Object.entries(schema.properties).map(([key, prop]) => {
-            const currentValue = this.previewData[key] || prop.default || '';
-            return `
-                <div class="data-input-group">
-                    <label>${prop.title || key}:</label>
-                    <input 
-                        type="text" 
-                        class="data-input" 
-                        data-property="${key}" 
-                        value="${currentValue}"
-                        placeholder="${prop.default || ''}"
-                    >
-                </div>
-            `;
-        }).join('');
+        // Build inputs via the DOM API rather than an innerHTML template string.
+        // Operator-typed previewData and manifest title/default are untrusted text;
+        // setting .textContent / .value / .placeholder / .dataset as properties
+        // removes the attribute-injection vector an innerHTML template would allow.
+        dataInputsContainer.innerHTML = '';
 
-        dataInputsContainer.innerHTML = inputsHtml;
+        Object.entries(schema.properties).forEach(([key, prop]) => {
+            // Only fall back to the default when the key is truly absent, so a
+            // falsy current value (0/false/'') is not silently replaced.
+            let currentValue;
+            if (this.previewData[key] !== undefined && this.previewData[key] !== null) {
+                currentValue = this.previewData[key];
+            } else if (prop.default !== undefined && prop.default !== null) {
+                currentValue = prop.default;
+            } else {
+                currentValue = '';
+            }
 
-        // Setup event listeners for data inputs
-        dataInputsContainer.querySelectorAll('.data-input').forEach(input => {
-            input.addEventListener('input', (e) => {
-                this.previewData[e.target.dataset.property] = e.target.value;
-                this.updatePreviewData();
-            });
+            const group = document.createElement('div');
+            group.className = 'data-input-group';
+
+            const label = document.createElement('label');
+            label.textContent = `${prop.title || key}:`;
+
+            // Match the operator control to the declared data-input type so the
+            // preview is faithful to what the operator sees at run time: a number
+            // spinner for number, a checkbox for boolean, text otherwise.
+            const type = prop.type || 'string';
+            const input = document.createElement('input');
+            input.className = 'data-input';
+            input.dataset.property = key;
+
+            if (type === 'boolean') {
+                input.type = 'checkbox';
+                input.checked = currentValue === true || currentValue === 'true';
+                input.addEventListener('change', (e) => {
+                    this.previewData[e.target.dataset.property] = e.target.checked;
+                    this.updatePreviewData();
+                });
+            } else if (type === 'number') {
+                input.type = 'number';
+                input.value = currentValue;
+                input.placeholder = (prop.default !== undefined && prop.default !== null)
+                    ? prop.default
+                    : '';
+                input.addEventListener('input', (e) => {
+                    // Keep an empty field as '' so the placeholder shows; otherwise
+                    // store a real number so token substitution is type-faithful.
+                    const raw = e.target.value;
+                    this.previewData[e.target.dataset.property] = raw === '' ? '' : Number(raw);
+                    this.updatePreviewData();
+                });
+            } else {
+                input.type = 'text';
+                input.value = currentValue;
+                input.placeholder = (prop.default !== undefined && prop.default !== null)
+                    ? prop.default
+                    : '';
+                input.addEventListener('input', (e) => {
+                    this.previewData[e.target.dataset.property] = e.target.value;
+                    this.updatePreviewData();
+                });
+            }
+
+            group.appendChild(label);
+            group.appendChild(input);
+            dataInputsContainer.appendChild(group);
         });
+    }
+
+    // Stop, dispose, and forget the current component, and reset playback
+    // state. Called whenever the preview frame is rebuilt (template switch or
+    // re-render), so the preview never keeps a previous template's component,
+    // "Playing..." button, or play flag.
+    teardownComponent() {
+        // Cancel any pending setup so it cannot run against a torn-down frame.
+        if (this.setupTimeoutId) {
+            clearTimeout(this.setupTimeoutId);
+            this.setupTimeoutId = null;
+        }
+        if (this.currentComponent) {
+            try {
+                if (this.isPlaying && typeof this.currentComponent.stopAction === 'function') {
+                    this.currentComponent.stopAction({ skipAnimation: true });
+                }
+                if (typeof this.currentComponent.dispose === 'function') {
+                    this.currentComponent.dispose({});
+                }
+            } catch (error) {
+                // Ignore teardown errors; the component is being discarded.
+            }
+        }
+        this.currentComponent = null;
+        this.isPlaying = false;
+        this.previewContentCreated = false;
     }
 
     setupPreviewDocument() {
         if (!this.previewFrame || !this.currentTemplate) return;
 
         try {
+            // Tear down any component from the previous render before wiping the
+            // frame, then reflect the stopped state in the controls.
+            this.teardownComponent();
+            this.updateControlButtons();
+
             // Clear previous content first
             this.previewFrame.innerHTML = '';
             
@@ -200,22 +313,20 @@ export class PreviewEngine {
             scaledContainer.style.top = '0';
             scaledContainer.style.left = '0';
             scaledContainer.style.backgroundColor = '#000000';
-            scaledContainer.style.border = '1px solid #333333';
+            // A visible edge + drop shadow so the broadcast frame stands off the
+            // gray surround (a near-black hairline border vanished against it).
+            scaledContainer.style.border = '1px solid #555555';
+            scaledContainer.style.boxShadow = '0 6px 24px rgba(0, 0, 0, 0.6)';
             
 
-            // Always regenerate the web component to ensure latest styles
-            if (typeof this.currentTemplate.generateWebComponent === 'function') {
-                if (typeof this.currentTemplate.generateElementStyles === 'function') {
-                    this.currentTemplate.generateWebComponent();
-                } else {
-                    this.generateBasicWebComponent();
-                }
-            } else {
-                this.showWebComponentError('Template does not support web components', 
+            // The component module is generated and imported in createPreviewComponent
+            // when Play is pressed, so it always reflects the latest elements/styles.
+            if (typeof this.currentTemplate.generateWebComponent !== 'function') {
+                this.showWebComponentError('Template does not support web components',
                     new Error('generateWebComponent method not available'));
                 return;
             }
-            
+
             // Add to preview frame immediately (empty black container)
             this.previewFrame.appendChild(scaledContainer);
             
@@ -232,36 +343,50 @@ export class PreviewEngine {
         }
     }
 
-    createPreviewComponent(container) {
+    // Load the exact ES module that export produces. We build a Blob from the
+    // generated component code, import() it, take the default export (the
+    // Graphic class), and register it under a unique tag per load so reloading
+    // never hits "this name has already been used with this registry".
+    async createPreviewComponent(container) {
         const template = this.currentTemplate;
-        const componentId = template.manifest.id;
-        
-        // Define the custom element class if not already defined
-        if (!customElements.get(`${componentId}-graphic`)) {
-            try {
-                // Execute the component code to register the custom element
-                const componentCode = template.webComponent;
-                
-                if (!componentCode) {
-                    template.generateWebComponent();
-                }
-                
-                // Convert ES6 module syntax to browser-compatible code
-                const browserCode = this.convertModuleCodeForBrowser(componentCode, componentId);
-                
-                // Create and execute a script element for module code
-                const script = document.createElement('script');
-                script.textContent = browserCode;
-                document.head.appendChild(script);
-                
-            } catch (error) {
-                this.showWebComponentError('Failed to register custom element', error);
-                return;
+
+        // Always regenerate to pick up the latest elements/styles.
+        const componentCode = template.generateWebComponent();
+
+        let blobUrl;
+        let GraphicClass;
+        try {
+            const blob = new Blob([componentCode], { type: 'text/javascript' });
+            blobUrl = URL.createObjectURL(blob);
+            const module = await import(/* @vite-ignore */ blobUrl);
+            GraphicClass = module.default;
+        } catch (error) {
+            this.showWebComponentError('Failed to load template module', error);
+            return;
+        } finally {
+            if (blobUrl) {
+                URL.revokeObjectURL(blobUrl);
             }
         }
-        
-        // Create custom element HTML
-        const customElement = document.createElement(`${componentId}-graphic`);
+
+        if (typeof GraphicClass !== 'function') {
+            this.showWebComponentError('Template module has no default export',
+                new Error('The generated module did not export a Graphic class as default'));
+            return;
+        }
+
+        // Unique tag per load avoids re-definition errors on reload.
+        PreviewEngine.componentCounter = (PreviewEngine.componentCounter || 0) + 1;
+        const uniqueTag = `ograf-preview-${PreviewEngine.componentCounter}`;
+
+        try {
+            customElements.define(uniqueTag, GraphicClass);
+        } catch (error) {
+            this.showWebComponentError('Failed to register custom element', error);
+            return;
+        }
+
+        const customElement = document.createElement(uniqueTag);
         customElement.id = 'graphic-component';
         customElement.style.position = 'absolute';
         customElement.style.top = '0';
@@ -269,187 +394,11 @@ export class PreviewEngine {
         customElement.style.width = '100%';
         customElement.style.height = '100%';
         customElement.style.zIndex = '10';
-        
-        // Add component to container
+
         container.appendChild(customElement);
-        
-        
+
         // Store reference for later use
         this.currentComponent = customElement;
-    }
-
-    convertModuleCodeForBrowser(componentCode, componentId) {
-        // Clean up any old export statements that might still exist
-        let cleanCode = componentCode;
-        
-        // Remove export default if it exists
-        cleanCode = cleanCode.replace(/^export\s+default\s+/m, '');
-        
-        // Ensure we have proper class definition
-        if (!cleanCode.includes('customElements.define')) {
-            // Extract class name
-            const classMatch = cleanCode.match(/class\s+(\w+)\s+extends\s+HTMLElement/);
-            const className = classMatch ? classMatch[1] : `${componentId.charAt(0).toUpperCase() + componentId.slice(1)}Graphic`;
-            
-            // Add custom element definition if missing
-            cleanCode += `\ncustomElements.define('${componentId}-graphic', ${className});`;
-        }
-        
-        // Wrap in IIFE for isolation
-        const browserCode = `
-        (function() {
-            ${cleanCode}
-        })();
-        `;
-        
-        return browserCode;
-    }
-
-    generateBasicWebComponent() {
-        const template = this.currentTemplate;
-        const componentId = template.manifest.id;
-        
-        // Generate element styles manually
-        const elements = template.elements || [];
-        const elementStyles = elements.map(element => {
-            const styles = Object.entries(element.style || {})
-                .map(([key, value]) => `${this.kebabCase(key)}: ${value};`)
-                .join(' ');
-            return `.element-${element.id} { ${styles} }`;
-        }).join('\n');
-        
-        // Serialize elements data
-        const elementsData = JSON.stringify(elements);
-        
-        const componentCode = `
-class ${this.toCamelCase(componentId)}Graphic extends HTMLElement {
-    constructor() {
-        super();
-        this.attachShadow({ mode: 'open' });
-        this.data = {};
-        this.isVisible = false;
-        this.elements = ${elementsData};
-    }
-
-    connectedCallback() {
-        this.render();
-    }
-
-    async load() {
-        this.isVisible = false;
-        this.render();
-        return Promise.resolve();
-    }
-
-    async dispose() {
-        this.isVisible = false;
-        this.shadowRoot.innerHTML = '';
-        return Promise.resolve();
-    }
-
-    async playAction() {
-        this.isVisible = true;
-        this.render();
-        return Promise.resolve();
-    }
-
-    async stopAction() {
-        this.isVisible = false;
-        this.render();
-        return Promise.resolve();
-    }
-
-    async updateAction(data) {
-        this.data = { ...this.data, ...data };
-        this.render();
-        return Promise.resolve();
-    }
-
-    async customAction(action, data) {
-        return Promise.resolve();
-    }
-
-    render() {
-        const style = \`
-            <style>
-                :host {
-                    display: block;
-                    position: relative;
-                    width: 1920px;
-                    height: 1080px;
-                    font-family: Arial, sans-serif;
-                    overflow: hidden;
-                }
-                .element {
-                    position: absolute;
-                    transition: opacity 0.3s ease;
-                    opacity: \${this.isVisible ? '1' : '0'};
-                }
-                ${elementStyles}
-            </style>
-        \`;
-
-        const elements = this.elements.map(element => this.renderElement(element)).join('');
-
-        this.shadowRoot.innerHTML = \`
-            \${style}
-            <div class="container">
-                \${elements}
-            </div>
-        \`;
-    }
-
-    renderElement(element) {
-        const content = this.interpolateContent(element.content || '');
-        
-        switch (element.type) {
-            case 'text':
-                return \`<div class="element element-\${element.id}" style="left: \${element.x}px; top: \${element.y}px; width: \${element.width}px; height: \${element.height}px;">\${content}</div>\`;
-            case 'image':
-                return \`<img class="element element-\${element.id}" src="\${content}" style="left: \${element.x}px; top: \${element.y}px; width: \${element.width}px; height: \${element.height}px;" />\`;
-            case 'rectangle':
-                return \`<div class="element element-\${element.id}" style="left: \${element.x}px; top: \${element.y}px; width: \${element.width}px; height: \${element.height}px;"></div>\`;
-            case 'circle':
-                return \`<div class="element element-\${element.id}" style="left: \${element.x}px; top: \${element.y}px; width: \${element.width}px; height: \${element.height}px; border-radius: 50%;"></div>\`;
-            default:
-                return '';
-        }
-    }
-
-    interpolateContent(content) {
-        return content.replace(/\\{\\{(\\w+)\\}\\}/g, (match, key) => {
-            return this.data[key] || match;
-        });
-    }
-
-    kebabCase(str) {
-        return str.replace(/([a-z0-9]|(?=[A-Z]))([A-Z])/g, '$1-$2').toLowerCase();
-    }
-}
-
-customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}Graphic);
-        `;
-
-        // Store the generated component
-        template.webComponent = componentCode.trim();
-    }
-
-    toCamelCase(str) {
-        return str.replace(/-([a-z])/g, (g) => g[1].toUpperCase())
-                 .replace(/^[a-z]/, (g) => g.toUpperCase());
-    }
-
-    kebabCase(str) {
-        return str.replace(/([a-z0-9]|(?=[A-Z]))([A-Z])/g, '$1-$2').toLowerCase();
-    }
-
-
-    interpolateContent(content) {
-        const result = content.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-            const value = this.previewData[key] || match;
-            return value;
-        });
-        return result;
     }
 
     showPreviewError(message) {
@@ -473,66 +422,81 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
     }
 
 
-    initializePreviewComponent() {
-        // Initialize component if it exists
-        if (this.currentComponent) {
-            try {
-                
-                // Try to call load method if available
-                if (typeof this.currentComponent.load === 'function') {
-                    this.currentComponent.load().then(() => {
-                        // Initialize as NOT visible - elements should only show when Play is pressed
-                        this.currentComponent.isVisible = false;
-                        // Small delay to ensure component is loaded
-                        setTimeout(() => {
-                            this.updatePreviewData();
-                        }, 50);
-                    }).catch((error) => {
-                        this.currentComponent.isVisible = false;
-                        this.updatePreviewData();
-                    });
-                } else {
-                    // No load method, initialize as NOT visible
-                    this.currentComponent.isVisible = false;
-                    setTimeout(() => {
-                        this.updatePreviewData();
-                    }, 50);
-                }
-            } catch (error) {
-                this.showWebComponentError('Failed to initialize preview component', error);
-            }
-        } else {
-            this.showWebComponentError('No preview component found', 
+    // Drive the OGraf load lifecycle: apply current preview data at load.
+    async initializePreviewComponent() {
+        if (!this.currentComponent) {
+            this.showWebComponentError('No preview component found',
                 new Error('currentComponent is not available'));
+            return;
+        }
+
+        try {
+            if (typeof this.currentComponent.load === 'function') {
+                await this.currentComponent.load({
+                    data: this.previewData,
+                    renderType: 'realtime',
+                    renderCharacteristics: {}
+                });
+            }
+            // Loaded but not yet playing; elements only show on Play.
+            this.currentComponent.isVisible = false;
+        } catch (error) {
+            this.showWebComponentError('Failed to initialize preview component', error);
         }
     }
 
-    createPreviewContent() {
+    async createPreviewContent() {
         if (!this.scaledContainer || !this.currentTemplate) return;
 
         try {
-            // Only create web component (no fallback)
-            this.createPreviewComponent(this.scaledContainer);
-            
-            // Initialize component
-            setTimeout(() => {
-                this.initializePreviewComponent();
-            }, 100);
-            
+            // Build, import, and register the exact module that export produces.
+            await this.createPreviewComponent(this.scaledContainer);
+
+            if (!this.currentComponent) {
+                // createPreviewComponent already surfaced the error.
+                return;
+            }
+
+            await this.initializePreviewComponent();
         } catch (error) {
             this.showWebComponentError('Failed to create web component preview', error);
         }
     }
 
+    // Escape text before it is placed into innerHTML. An error's message/stack
+    // can contain data-derived content (e.g. an interpolated value that broke a
+    // generated module), so it is untrusted.
+    escapeHtml(value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#x27;');
+    }
+
     showWebComponentError(message, error) {
+        // Always log so the failure is observable even when there is no surface
+        // to render it into.
+        console.error('Web component error:', message, error);
+
+        // No scaled container means there is nowhere to render the error (e.g.
+        // setup has not built the frame yet); logging above is the fallback.
+        if (!this.scaledContainer) return;
+
+        const safeMessage = this.escapeHtml(error?.message || 'Unknown error');
+        const safeStack = error?.stack ? `<pre>${this.escapeHtml(error.stack)}</pre>` : '';
         this.scaledContainer.innerHTML = `
             <div class="web-component-error">
                 <h3>⚠️ Web Component Error</h3>
-                <p>${message}</p>
+                <p>${this.escapeHtml(message)}</p>
                 <details>
                     <summary>Error Details</summary>
-                    <pre>${error?.message || 'Unknown error'}</pre>
-                    ${error?.stack ? `<pre>${error.stack}</pre>` : ''}
+                    <pre>${safeMessage}</pre>
+                    ${safeStack}
                 </details>
                 <p>Please check your template code generation or try regenerating the template.</p>
             </div>
@@ -545,20 +509,47 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
         try {
             // First time playing - create the preview content
             if (!this.previewContentCreated) {
-                this.createPreviewContent();
+                await this.createPreviewContent();
                 this.previewContentCreated = true;
             }
 
             if (this.currentComponent && typeof this.currentComponent.playAction === 'function') {
-                await this.currentComponent.playAction();
+                await this.currentComponent.playAction({});
                 this.isPlaying = true;
                 this.updateControlButtons();
             } else {
-                this.showWebComponentError('Web component not properly initialized', 
+                this.showWebComponentError('Web component not properly initialized',
                     new Error('playAction method not available on component'));
             }
         } catch (error) {
             this.showWebComponentError('Failed to play preview', error);
+        }
+    }
+
+    // Step a multi-step graphic in the preview by calling playAction with the
+    // given params (e.g. { delta: 1 } next, { delta: -1 } prev, { goto: n }).
+    // Mirrors play(): it lazily creates the preview content, then forwards the
+    // params so the GAP-C step navigator can drive the live component. Returns
+    // the action result ({ currentStep }) so the caller can reflect the step.
+    async step(params = {}) {
+        if (!this.previewFrame || !this.currentTemplate) return null;
+        try {
+            if (!this.previewContentCreated) {
+                await this.createPreviewContent();
+                this.previewContentCreated = true;
+            }
+            if (this.currentComponent && typeof this.currentComponent.playAction === 'function') {
+                const result = await this.currentComponent.playAction(params);
+                this.isPlaying = true;
+                this.updateControlButtons();
+                return result;
+            }
+            this.showWebComponentError('Web component not properly initialized',
+                new Error('playAction method not available on component'));
+            return null;
+        } catch (error) {
+            this.showWebComponentError('Failed to step preview', error);
+            return null;
         }
     }
 
@@ -570,13 +561,20 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
             this.isPlaying = false;
             this.updateControlButtons();
 
-            if (this.currentComponent && typeof this.currentComponent.stopAction === 'function') {
-                await this.currentComponent.stopAction();
+            // No component is a normal state (e.g. Stop before Play, or after a
+            // template switch). Treat it as a silent no-op: state is already
+            // reset above, so there is nothing to do and nothing to warn about.
+            if (!this.currentComponent) {
+                return;
+            }
+
+            if (typeof this.currentComponent.stopAction === 'function') {
+                await this.currentComponent.stopAction({});
             } else {
-                this.showWebComponentError('Web component not properly initialized', 
+                this.showWebComponentError('Web component not properly initialized',
                     new Error('stopAction method not available on component'));
             }
-            
+
         } catch (error) {
             this.showWebComponentError('Failed to stop preview', error);
         }
@@ -587,9 +585,9 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
 
         try {
             if (this.currentComponent && typeof this.currentComponent.updateAction === 'function') {
-                await this.currentComponent.updateAction(this.previewData);
+                await this.currentComponent.updateAction({ data: this.previewData });
             } else {
-                this.showWebComponentError('Web component not properly initialized', 
+                this.showWebComponentError('Web component not properly initialized',
                     new Error('updateAction method not available on component'));
             }
         } catch (error) {
@@ -603,54 +601,55 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
         try {
             // Update the custom component
             if (this.currentComponent && typeof this.currentComponent.updateAction === 'function') {
-                await this.currentComponent.updateAction(this.previewData);
+                await this.currentComponent.updateAction({ data: this.previewData });
             }
-            
+
         } catch (error) {
             this.showWebComponentError('Failed to update preview data', error);
         }
     }
 
+    // Recreate the live preview from the latest template. The generated
+    // component bakes elements/styles/timeline at generateWebComponent() time
+    // and never reads animationSettings, so the only way to reflect an edit is
+    // to rebuild the component. We always go through the recreate path; there is
+    // no live-mutation shortcut.
     reloadComponent() {
         if (!this.currentTemplate) return;
-        
-        // Update existing component's animation settings if it exists
-        if (this.currentComponent && this.currentTemplate.animationSettings) {
-            this.currentComponent.animationSettings = { ...this.currentTemplate.animationSettings };
+
+        // Was the user watching the graphic when the edit landed? If so we must
+        // rebuild and resume playback so the preview stays live.
+        const wasPlaying = this.isPlaying;
+
+        // Force recreation on next play and drop the current component.
+        this.previewContentCreated = false;
+        if (this.scaledContainer) {
+            this.scaledContainer.innerHTML = '';
+        }
+        this.currentComponent = null;
+        this.isPlaying = false;
+
+        if (!wasPlaying) {
+            // Not playing: leave it torn down; the next Play recreates content.
+            this.updateControlButtons();
             return;
         }
-        
-        // If no existing component or currently playing, recreate
-        if (this.isPlaying) {
-            // Reset the component creation flag to force recreation
-            this.previewContentCreated = false;
-            
-            // Clear the current component
-            if (this.scaledContainer) {
-                this.scaledContainer.innerHTML = '';
-            }
-            this.currentComponent = null;
-            
-            // Recreate and resume playing
-            this.createPreviewContent();
+
+        // Was playing: recreate the content and resume playback.
+        this.createPreviewContent().then(async () => {
             this.previewContentCreated = true;
-            
-            // Small delay to ensure component is ready
-            setTimeout(() => {
-                if (this.currentComponent) {
-                    this.currentComponent.playAction();
-                }
-            }, 100);
-        } else {
-            // Just mark that component needs to be recreated on next play
-            this.previewContentCreated = false;
-            
-            // Clear any existing component
-            if (this.scaledContainer) {
-                this.scaledContainer.innerHTML = '';
+            if (this.currentComponent && typeof this.currentComponent.playAction === 'function') {
+                this.isPlaying = true;
+                this.updateControlButtons();
+                await this.currentComponent.playAction({});
+            } else {
+                this.updateControlButtons();
             }
-            this.currentComponent = null;
-        }
+        }).catch((error) => {
+            this.isPlaying = false;
+            this.updateControlButtons();
+            this.showWebComponentError('Failed to reload preview', error);
+        });
     }
 
 
@@ -678,7 +677,7 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
 
         try {
             if (this.currentComponent && typeof this.currentComponent.customAction === 'function') {
-                await this.currentComponent.customAction(actionName, data);
+                await this.currentComponent.customAction({ id: actionName, payload: data });
             }
         } catch (error) {
             // Error executing custom action
@@ -704,7 +703,11 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
             Object.entries(data).forEach(([key, value]) => {
                 const input = dataInputsContainer.querySelector(`[data-property="${key}"]`);
                 if (input) {
-                    input.value = value;
+                    if (input.type === 'checkbox') {
+                        input.checked = value === true || value === 'true';
+                    } else {
+                        input.value = value;
+                    }
                 }
             });
         }
@@ -753,6 +756,12 @@ customElements.define('${componentId}-graphic', ${this.toCamelCase(componentId)}
     }
 
     destroy() {
+        // Cancel any pending setup before tearing down the frame.
+        if (this.setupTimeoutId) {
+            clearTimeout(this.setupTimeoutId);
+            this.setupTimeoutId = null;
+        }
+
         // Clean up event listeners and iframe
         if (this.previewFrame) {
             this.previewFrame.remove();

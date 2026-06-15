@@ -1,3 +1,12 @@
+// Inline gray placeholder so a new image element has no external runtime
+// dependency (via.placeholder.com is defunct). A 1x1 SVG scaled by the element.
+const PLACEHOLDER_IMAGE = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">' +
+    '<rect width="100" height="100" fill="#808080"/>' +
+    '<rect x="1" y="1" width="98" height="98" fill="none" stroke="#606060" stroke-width="2"/>' +
+    '</svg>'
+);
+
 export class VisualEditor {
     constructor(containerElement, templateManager) {
         this.container = containerElement;
@@ -8,7 +17,21 @@ export class VisualEditor {
         this.resizeState = null;
         this.scale = 1;
         this.panOffset = { x: 0, y: 0 };
-        
+
+        // Bind handlers once so add/removeEventListener use the same refs and
+        // destroy() actually detaches them (a fresh .bind() each call cannot be
+        // removed, which would leak a torn-down editor's document keydown and
+        // keep deleting elements).
+        this._onMouseDown = this.handleMouseDown.bind(this);
+        this._onClick = this.handleClick.bind(this);
+        this._onContextMenu = (e) => e.preventDefault();
+        this._onMouseMove = this.handleMouseMove.bind(this);
+        this._onMouseUp = this.handleMouseUp.bind(this);
+        this._onKeyDown = this.handleKeyDown.bind(this);
+        this._onWheel = this.handleWheel.bind(this);
+        this._onDragOver = this.handleDragOver.bind(this);
+        this._onDrop = this.handleDrop.bind(this);
+
         this.init();
     }
 
@@ -35,21 +58,57 @@ export class VisualEditor {
 
     setupEventListeners() {
         // Canvas events
-        this.canvas.addEventListener('mousedown', this.handleMouseDown.bind(this));
-        this.canvas.addEventListener('click', this.handleClick.bind(this));
+        this.canvas.addEventListener('mousedown', this._onMouseDown);
+        this.canvas.addEventListener('click', this._onClick);
 
         // Document events for dragging (so it works when mouse leaves canvas)
-        document.addEventListener('mousemove', this.handleMouseMove.bind(this));
-        document.addEventListener('mouseup', this.handleMouseUp.bind(this));
+        document.addEventListener('mousemove', this._onMouseMove);
+        document.addEventListener('mouseup', this._onMouseUp);
 
         // Keyboard events
-        document.addEventListener('keydown', this.handleKeyDown.bind(this));
+        document.addEventListener('keydown', this._onKeyDown);
 
         // Prevent context menu on canvas
-        this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+        this.canvas.addEventListener('contextmenu', this._onContextMenu);
 
         // Zoom and pan
-        this.container.addEventListener('wheel', this.handleWheel.bind(this));
+        this.container.addEventListener('wheel', this._onWheel);
+
+        // Drag-and-drop a local image file onto an image element to embed it.
+        this.canvas.addEventListener('dragover', this._onDragOver);
+        this.canvas.addEventListener('drop', this._onDrop);
+    }
+
+    // Allow dropping a file onto the canvas. We only flag a copy when the drag
+    // carries files, so a normal element drag inside the canvas is unaffected.
+    handleDragOver(e) {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+        }
+    }
+
+    // Drop a local image file onto an image element to set its content. We
+    // resolve the target element under the drop point; if it is an image
+    // element we select it and hand the file to whoever owns the embed logic
+    // (the Property Panel) via an event, so the size guard / type check / data
+    // URI commit live in one place.
+    handleDrop(e) {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || files.length === 0) return;
+
+        const canvasRect = this.canvas.getBoundingClientRect();
+        const canvasX = e.clientX - canvasRect.left;
+        const canvasY = e.clientY - canvasRect.top;
+        const hit = this.getElementAtPosition(canvasX, canvasY);
+
+        // Only act when dropping onto an image element; otherwise let the drop
+        // fall through (no-op) rather than guessing a target.
+        if (!hit || hit.element.type !== 'image') return;
+
+        e.preventDefault();
+        this.selectElement(hit.element.id);
+        this.dispatchEvent('imageFileDropped', { elementId: hit.element.id, file: files[0] });
     }
 
     handleMouseDown(e) {
@@ -82,7 +141,7 @@ export class VisualEditor {
         }
     }
 
-    handleMouseUp(e) {
+    handleMouseUp() {
         if (this.dragState) {
             this.endDrag();
         } else if (this.resizeState) {
@@ -96,6 +155,11 @@ export class VisualEditor {
     }
 
     handleKeyDown(e) {
+        // Do not treat keys as canvas shortcuts while the user types in a form
+        // control (e.g. a Property Panel input) or contentEditable surface.
+        const t = e.target;
+        if (t && ((t.matches && t.matches('input, textarea, select')) || t.isContentEditable)) return;
+
         if (e.key === 'Delete' && this.selectedElement) {
             this.deleteSelectedElement();
         } else if (e.key === 'Escape') {
@@ -129,9 +193,13 @@ export class VisualEditor {
         const template = this.templateManager.getCurrentTemplate();
         if (!template) return null;
 
-        // Convert screen coordinates to canvas coordinates
-        const canvasX = x / this.scale - this.panOffset.x;
-        const canvasY = y / this.scale - this.panOffset.y;
+        // Convert rect-relative coordinates to canvas-local coordinates. The
+        // canvas transform is scale() then translate(panOffset) with
+        // transform-origin top-left, so getBoundingClientRect() already
+        // reflects the pan. Dividing by scale is the complete inverse; adding a
+        // pan term here would subtract the pan a second time.
+        const canvasX = x / this.scale;
+        const canvasY = y / this.scale;
 
         // Check elements in reverse order (top to bottom)
         for (let i = template.elements.length - 1; i >= 0; i--) {
@@ -165,11 +233,12 @@ export class VisualEditor {
     }
 
     startDrag(element, e) {
-        // Use canvas coordinates calculated in handleMouseDown
+        // getBoundingClientRect already includes the pan; (client - rect)/scale
+        // is the full screen->canvas-local inverse.
         const canvasRect = this.canvas.getBoundingClientRect();
-        const canvasX = (e.clientX - canvasRect.left) / this.scale - this.panOffset.x;
-        const canvasY = (e.clientY - canvasRect.top) / this.scale - this.panOffset.y;
-        
+        const canvasX = (e.clientX - canvasRect.left) / this.scale;
+        const canvasY = (e.clientY - canvasRect.top) / this.scale;
+
         this.dragState = {
             element,
             startX: canvasX,
@@ -184,11 +253,11 @@ export class VisualEditor {
     updateDrag(e) {
         if (!this.dragState) return;
 
-        // Get canvas bounds to calculate relative position
+        // Get canvas bounds to calculate relative position (rect includes pan).
         const canvasRect = this.canvas.getBoundingClientRect();
-        const canvasX = (e.clientX - canvasRect.left) / this.scale - this.panOffset.x;
-        const canvasY = (e.clientY - canvasRect.top) / this.scale - this.panOffset.y;
-        
+        const canvasX = (e.clientX - canvasRect.left) / this.scale;
+        const canvasY = (e.clientY - canvasRect.top) / this.scale;
+
         const deltaX = canvasX - this.dragState.startX;
         const deltaY = canvasY - this.dragState.startY;
 
@@ -205,11 +274,11 @@ export class VisualEditor {
     }
 
     startResize(element, handle, e) {
-        // Use canvas coordinates calculated in handleMouseDown
+        // rect includes pan; (client - rect)/scale is the full inverse.
         const canvasRect = this.canvas.getBoundingClientRect();
-        const canvasX = (e.clientX - canvasRect.left) / this.scale - this.panOffset.x;
-        const canvasY = (e.clientY - canvasRect.top) / this.scale - this.panOffset.y;
-        
+        const canvasX = (e.clientX - canvasRect.left) / this.scale;
+        const canvasY = (e.clientY - canvasRect.top) / this.scale;
+
         this.resizeState = {
             element,
             handle,
@@ -225,11 +294,11 @@ export class VisualEditor {
     updateResize(e) {
         if (!this.resizeState) return;
 
-        // Get canvas bounds to calculate relative position
+        // Get canvas bounds to calculate relative position (rect includes pan).
         const canvasRect = this.canvas.getBoundingClientRect();
-        const currentX = (e.clientX - canvasRect.left) / this.scale - this.panOffset.x;
-        const currentY = (e.clientY - canvasRect.top) / this.scale - this.panOffset.y;
-        
+        const currentX = (e.clientX - canvasRect.left) / this.scale;
+        const currentY = (e.clientY - canvasRect.top) / this.scale;
+
         const deltaX = currentX - this.resizeState.startX;
         const deltaY = currentY - this.resizeState.startY;
 
@@ -262,9 +331,21 @@ export class VisualEditor {
                 break;
         }
 
-        // Ensure minimum size
+        // Ensure minimum size.
         newWidth = Math.max(10, newWidth);
         newHeight = Math.max(10, newHeight);
+
+        // Recompute the moving edge from the FIXED (anchored) edge after the
+        // clamp. Otherwise newX/newY were derived from the unclamped delta, so
+        // the anchored edge slides once the element hits its minimum size.
+        const fixedRight = this.resizeState.elementStartX + this.resizeState.elementStartWidth;
+        const fixedBottom = this.resizeState.elementStartY + this.resizeState.elementStartHeight;
+        if (handle === 'nw' || handle === 'sw') {
+            newX = fixedRight - newWidth; // right edge stays put
+        }
+        if (handle === 'nw' || handle === 'ne') {
+            newY = fixedBottom - newHeight; // bottom edge stays put
+        }
 
         this.updateElementBounds(element.id, newX, newY, newWidth, newHeight);
     }
@@ -335,7 +416,7 @@ export class VisualEditor {
             case 'text':
                 return 'New Text';
             case 'image':
-                return 'https://via.placeholder.com/100x100';
+                return PLACEHOLDER_IMAGE;
             default:
                 return '';
         }
@@ -421,7 +502,12 @@ export class VisualEditor {
             div.style.alignItems = 'center';
         } else if (element.type === 'image') {
             const img = document.createElement('img');
-            img.src = element.content || 'https://via.placeholder.com/100x100';
+            // Only load real http(s)/data:image URLs on the design canvas; an
+            // unresolved {{token}} or a hostile scheme from an imported template
+            // (e.g. data:text/html) falls back to the placeholder. This mirrors
+            // the safeSrc guard the generated component applies at render time.
+            const content = element.content || '';
+            img.src = /^(https?:\/\/|data:image\/)/i.test(content) ? content : PLACEHOLDER_IMAGE;
             img.style.width = '100%';
             img.style.height = '100%';
             img.style.objectFit = element.style?.objectFit || 'contain';
@@ -449,17 +535,58 @@ export class VisualEditor {
         });
     }
 
+    // Frame all elements (or the whole 1920x1080 canvas when there are none) so
+    // the user can recover from being lost in zoom/pan.
     fitToView() {
+        this.frameBox(this.getContentBounds());
+    }
+
+    // Frame the entire 1920x1080 canvas in the viewport, regardless of where the
+    // elements sit. Useful to get the whole work area back in view at once.
+    fitCanvasToView() {
+        this.frameBox({ minX: 0, minY: 0, maxX: 1920, maxY: 1080 });
+    }
+
+    // Scale and center an arbitrary canvas-space box in the viewport. The canvas
+    // transform is scale(s) translate(t) with transform-origin top-left, so a
+    // canvas point p renders at s*(p + t); solving for t centers the box.
+    frameBox(box) {
         const containerRect = this.container.getBoundingClientRect();
-        const canvasWidth = 1920;
-        const canvasHeight = 1080;
-        
-        const scaleX = (containerRect.width - 40) / canvasWidth;
-        const scaleY = (containerRect.height - 40) / canvasHeight;
-        
-        this.scale = Math.min(scaleX, scaleY, 1);
-        this.panOffset = { x: 0, y: 0 };
+        const pad = 40;
+
+        const contentWidth = Math.max(box.maxX - box.minX, 1);
+        const contentHeight = Math.max(box.maxY - box.minY, 1);
+
+        const scaleX = (containerRect.width - pad * 2) / contentWidth;
+        const scaleY = (containerRect.height - pad * 2) / contentHeight;
+        // Cap at 1 so framing a small box does not blow it up past actual size;
+        // it just gets centered. Floor at 0.1 to match the wheel-zoom range.
+        this.scale = Math.max(0.1, Math.min(scaleX, scaleY, 1));
+
+        const centerX = (box.minX + box.maxX) / 2;
+        const centerY = (box.minY + box.maxY) / 2;
+        this.panOffset = {
+            x: (containerRect.width / 2) / this.scale - centerX,
+            y: (containerRect.height / 2) / this.scale - centerY
+        };
         this.updateTransform();
+    }
+
+    // Bounding box of all elements, falling back to the full canvas when empty.
+    getContentBounds() {
+        const template = this.templateManager.getCurrentTemplate();
+        const elements = (template && template.elements) || [];
+        if (elements.length === 0) {
+            return { minX: 0, minY: 0, maxX: 1920, maxY: 1080 };
+        }
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        elements.forEach(el => {
+            minX = Math.min(minX, el.x);
+            minY = Math.min(minY, el.y);
+            maxX = Math.max(maxX, el.x + el.width);
+            maxY = Math.max(maxY, el.y + el.height);
+        });
+        return { minX, minY, maxX, maxY };
     }
 
     resetView() {
@@ -493,12 +620,15 @@ export class VisualEditor {
     }
 
     destroy() {
-        // Clean up event listeners
-        this.canvas.removeEventListener('mousedown', this.handleMouseDown);
-        this.canvas.removeEventListener('click', this.handleClick);
-        document.removeEventListener('mousemove', this.handleMouseMove);
-        document.removeEventListener('mouseup', this.handleMouseUp);
-        document.removeEventListener('keydown', this.handleKeyDown);
-        this.container.removeEventListener('wheel', this.handleWheel);
+        // Clean up event listeners (same bound refs used to add them).
+        this.canvas.removeEventListener('mousedown', this._onMouseDown);
+        this.canvas.removeEventListener('click', this._onClick);
+        this.canvas.removeEventListener('contextmenu', this._onContextMenu);
+        document.removeEventListener('mousemove', this._onMouseMove);
+        document.removeEventListener('mouseup', this._onMouseUp);
+        document.removeEventListener('keydown', this._onKeyDown);
+        this.container.removeEventListener('wheel', this._onWheel);
+        this.canvas.removeEventListener('dragover', this._onDragOver);
+        this.canvas.removeEventListener('drop', this._onDrop);
     }
 }

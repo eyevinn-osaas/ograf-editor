@@ -4,6 +4,8 @@ import { VisualEditor } from './components/VisualEditor.js';
 import { PropertyPanel } from './components/PropertyPanel.js';
 import { PreviewEngine } from './components/PreviewEngine.js';
 import { CodeEditor } from './components/CodeEditor.js';
+import { TimelinePanel } from './components/TimelinePanel.js';
+import { escapeHtml } from './utils/escapeHtml.js';
 
 class OGrafEditor {
     constructor() {
@@ -50,6 +52,21 @@ class OGrafEditor {
             this.codeEditor = new CodeEditor(codeEditorContainer, this.templateManager);
         }
 
+        // Initialize the bottom Timeline panel (Advanced keyframe authoring).
+        // It docks at the bottom of .editor-area as a flex sibling after
+        // .editor-content, and drives the same timeline model the sidebar's
+        // Simple presets edit.
+        const editorArea = document.querySelector('.editor-area');
+        if (editorArea && this.visualEditor) {
+            this.timelinePanel = new TimelinePanel(editorArea, this.templateManager, this.visualEditor);
+            // Connect the timeline panel to the preview engine so a keyframe edit
+            // refreshes the live preview (recreate + re-play) without a manual
+            // Stop/Play, the same way PropertyPanel's Simple-path edits do.
+            if (this.previewEngine) {
+                this.timelinePanel.setPreviewEngine(this.previewEngine);
+            }
+        }
+
         // Setup cross-component communication
         this.setupComponentListeners();
     }
@@ -60,6 +77,130 @@ class OGrafEditor {
         this.setupModalEvents();
         this.setupTemplateList();
         this.setupToolbar();
+        this.setupSidebarResizer();
+        this.setupPanelResizer();
+    }
+
+    // Draggable divider between the Templates and Properties panels so the user
+    // can give either one more room. Sets the templates panel height; the
+    // properties panel takes the rest. Remembered across sessions.
+    setupPanelResizer() {
+        const sidebar = document.querySelector('.sidebar');
+        const panel = document.querySelector('.sidebar .template-list');
+        const resizer = document.querySelector('.panel-resizer');
+        if (!sidebar || !panel || !resizer) return;
+
+        const MIN = 120;
+        const STORAGE_KEY = 'ograf-templates-panel-height';
+        const maxHeight = () => Math.max(MIN, sidebar.clientHeight - 160);
+        const clamp = (h) => Math.max(MIN, Math.min(maxHeight(), h));
+
+        const applyHeight = (h, persist) => {
+            const height = clamp(h);
+            panel.style.flex = `0 0 ${height}px`;
+            panel.style.maxHeight = 'none';
+            resizer.setAttribute('aria-valuenow', String(height));
+            if (persist) {
+                try { localStorage.setItem(STORAGE_KEY, String(height)); } catch (e) { /* ignore */ }
+            }
+        };
+
+        const saved = (() => {
+            try { return parseInt(localStorage.getItem(STORAGE_KEY), 10); } catch (e) { return NaN; }
+        })();
+        if (Number.isFinite(saved)) applyHeight(saved, false);
+
+        resizer.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            const startY = e.clientY;
+            const startHeight = panel.offsetHeight;
+            resizer.classList.add('dragging');
+            document.body.classList.add('panel-resizing');
+
+            const onMove = (moveEvent) => applyHeight(startHeight + (moveEvent.clientY - startY), false);
+            const onUp = () => {
+                resizer.classList.remove('dragging');
+                document.body.classList.remove('panel-resizing');
+                applyHeight(panel.offsetHeight, true);
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+            };
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        });
+
+        resizer.addEventListener('keydown', (e) => {
+            const step = 20;
+            if (e.key === 'ArrowUp') {
+                applyHeight(panel.offsetHeight - step, true);
+                e.preventDefault();
+            } else if (e.key === 'ArrowDown') {
+                applyHeight(panel.offsetHeight + step, true);
+                e.preventDefault();
+            }
+        });
+    }
+
+    // Let the user widen the sidebar by dragging the divider (or arrow keys when
+    // focused), since the Data Inputs panel needs more room than the default
+    // 300px. The chosen width is remembered across sessions.
+    setupSidebarResizer() {
+        const sidebar = document.querySelector('.sidebar');
+        const resizer = document.querySelector('.sidebar-resizer');
+        if (!sidebar || !resizer) return;
+
+        const MIN = 260;
+        const MAX = 640;
+        const STORAGE_KEY = 'ograf-sidebar-width';
+        const clamp = (w) => Math.max(MIN, Math.min(MAX, w));
+
+        const applyWidth = (w, persist) => {
+            const width = clamp(w);
+            sidebar.style.width = `${width}px`;
+            resizer.setAttribute('aria-valuenow', String(width));
+            if (persist) {
+                try { localStorage.setItem(STORAGE_KEY, String(width)); } catch (e) { /* ignore */ }
+            }
+        };
+
+        resizer.setAttribute('aria-valuemin', String(MIN));
+        resizer.setAttribute('aria-valuemax', String(MAX));
+        const saved = (() => {
+            try { return parseInt(localStorage.getItem(STORAGE_KEY), 10); } catch (e) { return NaN; }
+        })();
+        applyWidth(Number.isFinite(saved) ? saved : sidebar.offsetWidth, false);
+
+        // Drag with the mouse.
+        resizer.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startWidth = sidebar.offsetWidth;
+            resizer.classList.add('dragging');
+            document.body.classList.add('sidebar-resizing');
+
+            const onMove = (moveEvent) => applyWidth(startWidth + (moveEvent.clientX - startX), false);
+            const onUp = () => {
+                resizer.classList.remove('dragging');
+                document.body.classList.remove('sidebar-resizing');
+                applyWidth(sidebar.offsetWidth, true);
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+            };
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        });
+
+        // Keyboard adjustment when the divider is focused.
+        resizer.addEventListener('keydown', (e) => {
+            const step = 20;
+            if (e.key === 'ArrowLeft') {
+                applyWidth(sidebar.offsetWidth - step, true);
+                e.preventDefault();
+            } else if (e.key === 'ArrowRight') {
+                applyWidth(sidebar.offsetWidth + step, true);
+                e.preventDefault();
+            }
+        });
     }
 
     setupHeaderActions() {
@@ -125,40 +266,82 @@ class OGrafEditor {
     }
 
     setupTemplateList() {
+        // Bind the list's click handler ONCE via delegation. updateTemplateList
+        // only rewrites innerHTML, so re-binding per render (previously every
+        // second via setInterval) stacked duplicate listeners and made a single
+        // click run dozens of selectTemplate/refresh cycles, locking up the UI.
+        const listContainer = document.querySelector('#template-list');
+        if (listContainer) {
+            listContainer.addEventListener('click', (e) => {
+                // Empty-state "Create Your First Template" button.
+                if (e.target.closest('#create-first-template')) {
+                    this.showNewTemplateModal();
+                    return;
+                }
+                // Delete action.
+                if (e.target.classList.contains('delete-btn')) {
+                    const item = e.target.closest('.template-item');
+                    if (item) this.deleteTemplate(item.dataset.templateId);
+                    return;
+                }
+                // Select a template.
+                const templateItem = e.target.closest('.template-item');
+                if (templateItem && !e.target.classList.contains('template-action-btn')) {
+                    this.selectTemplate(templateItem.dataset.templateId);
+                }
+            });
+        }
+
+        // Templates change only via create/select/delete/import, each of which
+        // refreshes the list explicitly, so no polling is needed.
         this.updateTemplateList();
-        
-        // Listen for template changes
-        setInterval(() => {
-            this.updateTemplateList();
-        }, 1000);
     }
 
     setupToolbar() {
-        // Element toolbar buttons
+        // Element toolbar buttons. The data attribute lives on the <button>, but
+        // a click can land on the inner <svg>/<path>; read it off the button so
+        // the hit target inside the button does not matter.
         const toolButtons = document.querySelectorAll('.tool-btn');
         toolButtons.forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                const elementType = e.target.dataset.element || e.target.parentElement.dataset.element;
-                if (elementType && this.visualEditor) {
+            btn.addEventListener('click', () => {
+                if (!this.visualEditor) return;
+                const elementType = btn.dataset.element;
+                if (elementType) {
                     this.visualEditor.addElement(elementType);
+                    return;
+                }
+                // Canvas zoom controls share the .tool-btn styling.
+                const action = btn.dataset.canvasAction;
+                if (action === 'fit') {
+                    this.visualEditor.fitToView();
+                } else if (action === 'fit-canvas') {
+                    this.visualEditor.fitCanvasToView();
+                } else if (action === 'reset') {
+                    this.visualEditor.resetView();
                 }
             });
         });
     }
 
     setupComponentListeners() {
+        const visualEditorContainer = document.querySelector('#visual-editor');
+        if (!visualEditorContainer) return;
+
         // Listen for element updates from visual editor to refresh preview
-        if (this.visualEditor && this.previewEngine) {
-            const visualEditorContainer = document.querySelector('#visual-editor');
-            if (visualEditorContainer) {
-                visualEditorContainer.addEventListener('elementUpdated', () => {
-                    // Update preview if it's currently visible or active
-                    if (this.currentView === 'preview' || this.previewEngine.isPlaying) {
-                        this.previewEngine.update();
-                    }
-                });
-            }
+        if (this.previewEngine) {
+            visualEditorContainer.addEventListener('elementUpdated', () => {
+                // Update preview if it's currently visible or active
+                if (this.currentView === 'preview' || this.previewEngine.isPlaying) {
+                    this.previewEngine.update();
+                }
+            });
         }
+
+        // Refresh the sidebar list when the template name or description is
+        // edited in the property panel (the list shows both).
+        visualEditorContainer.addEventListener('templateMetaUpdated', () => {
+            this.updateTemplateList();
+        });
     }
 
     switchView(viewName) {
@@ -173,6 +356,13 @@ class OGrafEditor {
         document.querySelectorAll('.editor-tab').forEach(tab => {
             tab.classList.toggle('active', tab.id === `${viewName}-editor`);
         });
+
+        // The Preview tab has its own Play/Stop transport, so hide the bottom
+        // Timeline panel there to avoid two play/stop controls driving two
+        // different surfaces. It returns in the Visual/Code tabs.
+        if (this.timelinePanel) {
+            this.timelinePanel.setVisible(viewName !== 'preview');
+        }
 
         // Update components based on view
         if (viewName === 'visual' && this.visualEditor) {
@@ -223,7 +413,12 @@ class OGrafEditor {
             const template = this.templateManager.createTemplate(type, id, name, description);
             this.hideNewTemplateModal();
             this.updateTemplateList();
-            this.selectTemplate(id);
+            // Select by the template's actual (slugified) id, not the raw form
+            // input. createTemplate slugifies the id (e.g. "My Title" ->
+            // "my-title"), so selecting by the raw id misses the Map key,
+            // setCurrentTemplate fails, and the editor views never refresh to
+            // show the new template until it is clicked manually.
+            this.selectTemplate(template.manifest.id);
             this.showSuccessMessage(`Template "${name}" created successfully`);
         } catch (error) {
             alert(`Error creating template: ${error.message}`);
@@ -244,42 +439,30 @@ class OGrafEditor {
                     <button id="create-first-template" class="btn btn-primary">Create Your First Template</button>
                 </div>
             `;
-            
-            // Re-setup event listener for the new button
-            const createFirstBtn = listContainer.querySelector('#create-first-template');
-            if (createFirstBtn) {
-                createFirstBtn.addEventListener('click', () => this.showNewTemplateModal());
-            }
         } else {
             const templateItems = templates.map(template => {
                 const isActive = currentTemplate && currentTemplate.manifest.id === template.manifest.id;
+                // manifest fields can come from an imported file, so escape every
+                // one before it lands in this innerHTML (both attribute and text).
+                const safeId = escapeHtml(template.manifest.id);
+                const safeName = escapeHtml(template.manifest.name);
+                const safeDescription = escapeHtml(template.manifest.description || 'No description');
                 return `
-                    <div class="template-item ${isActive ? 'active' : ''}" data-template-id="${template.manifest.id}">
+                    <div class="template-item ${isActive ? 'active' : ''}" data-template-id="${safeId}">
                         <div class="template-item-actions">
                             <button class="template-action-btn delete-btn" title="Delete">🗑️</button>
                         </div>
-                        <h4>${template.manifest.name}</h4>
-                        <p>${template.manifest.description || 'No description'}</p>
+                        <h4>${safeName}</h4>
+                        <p>${safeDescription}</p>
                         <div class="template-meta">
-                            ID: ${template.manifest.id} | Elements: ${template.elements?.length || 0}
+                            ID: ${safeId} | Elements: ${template.elements?.length || 0}
                         </div>
                     </div>
                 `;
             }).join('');
 
             listContainer.innerHTML = `<div class="template-list-container">${templateItems}</div>`;
-
-            // Setup event listeners for template items
-            listContainer.addEventListener('click', (e) => {
-                const templateItem = e.target.closest('.template-item');
-                if (templateItem && !e.target.classList.contains('template-action-btn')) {
-                    this.selectTemplate(templateItem.dataset.templateId);
-                }
-                if (e.target.classList.contains('delete-btn')) {
-                    const templateId = e.target.closest('.template-item').dataset.templateId;
-                    this.deleteTemplate(templateId);
-                }
-            });
+            // Click handling is delegated once in setupTemplateList.
         }
     }
 
@@ -315,20 +498,28 @@ class OGrafEditor {
         if (this.codeEditor) {
             this.codeEditor.render();
         }
+        if (this.timelinePanel) {
+            this.timelinePanel.render();
+        }
     }
 
     showImportDialog() {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.json';
+        // Accept the exported .ograf.zip bundle, a single .ograf.json manifest,
+        // or the manifest + .mjs selected together as separate files.
+        input.accept = '.zip,.json,.ograf.json,.mjs,.js';
+        input.multiple = true;
         input.style.display = 'none';
-        
+
         input.addEventListener('change', async (e) => {
-            const file = e.target.files[0];
-            if (!file) return;
+            const files = Array.from(e.target.files || []);
+            if (!files.length) return;
 
             try {
-                const template = await this.exportImportService.importTemplate(file);
+                const template = files.length > 1
+                    ? await this.exportImportService.importFromFiles(files)
+                    : await this.exportImportService.importTemplate(files[0]);
                 this.updateTemplateList();
                 this.selectTemplate(template.manifest.id);
                 this.showSuccessMessage(`Template "${template.manifest.name}" imported successfully`);
@@ -350,8 +541,11 @@ class OGrafEditor {
         }
 
         try {
-            await this.exportImportService.exportTemplate(currentTemplate.manifest.id, 'json');
-            this.showSuccessMessage('Template exported successfully');
+            // Export a single .zip bundling the spec-compliant OGraf package: the
+            // manifest (<id>.ograf.json, the spec requires the .ograf.json suffix)
+            // and the .mjs component the manifest's "main" references.
+            await this.exportImportService.exportTemplate(currentTemplate.manifest.id, 'zip');
+            this.showSuccessMessage('Exported <id>.ograf.zip (manifest + .mjs component)');
         } catch (error) {
             alert(`Export failed: ${error.message}`);
         }
@@ -555,6 +749,45 @@ const additionalStyles = `
     background-color: #2d2a1b;
     color: #fff3cd;
     border-left-color: #ff9800;
+}
+
+/* Persistent OGraf-schema validity badge in the code editor tab bar. The
+   data-state attribute is the honest signal, driven by SchemaValidator. */
+.manifest-validity-badge {
+    margin-left: auto;
+    align-self: center;
+    padding: 2px 10px;
+    border-radius: 10px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    cursor: default;
+    border: 1px solid transparent;
+}
+
+.manifest-validity-badge[data-state="valid"] {
+    background-color: #16331c;
+    color: #a5d6a7;
+    border-color: #2e7d32;
+}
+
+.manifest-validity-badge[data-state="warning"] {
+    background-color: #332e16;
+    color: #ffe082;
+    border-color: #c9a227;
+}
+
+.manifest-validity-badge[data-state="invalid"] {
+    background-color: #331a1a;
+    color: #ef9a9a;
+    border-color: #c62828;
+}
+
+.manifest-validity-badge[data-state="unknown"] {
+    background-color: #2a2a2a;
+    color: #9e9e9e;
+    border-color: #444;
 }
 `;
 

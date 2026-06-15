@@ -1,167 +1,102 @@
 # OGraf Template Editor
 
-A web-based graphics template editor for broadcast based on the EBU OGraf standard. Create professional broadcast graphics without needing to be a graphic designer.
+A web-based graphics template editor for broadcast, built on the EBU OGraf standard. Author professional broadcast graphics, lower thirds, titles, bugs, and custom overlays, without writing code.
+
+Try it on [Eyevinn Open Source Cloud](https://app.osaas.io/browse/eyevinn-ograf-editor).
+
+![OGraf Template Editor Screenshot](screenshot.png)
 
 ## Features
 
-- **Visual Editor**: Drag-and-drop interface for creating graphics elements
-- **Template Types**: Pre-built templates for lower thirds, title cards, station bugs, and custom graphics
-- **Real-time Preview**: See your graphics in action with live preview functionality
-- **Code Editor**: Advanced editing with manifest and component code access
-- **OGraf Compliance**: Fully compatible with EBU OGraf v1 specification
-- **Export/Import**: Save and share templates in OGraf-compatible formats
-- **Browser-based**: No installation required - runs entirely in your web browser
+- Visual editor: drag-and-drop text, images, rectangles, and circles on a 1920x1080 canvas, with a property panel for position, size, and style.
+- Keyframe timeline: per-element in and out animation lanes driven by the Web Animations API, with quick presets (fade, slide, pop) for non-developers and full keyframe editing (opacity, offset, scale, easing, delay) for fine control.
+- Multi-step graphics: build graphics with several steps (bullet builds, stat reveals) and step through them with goto and delta, with per-step element visibility and data.
+- Live data binding: auto-fill data inputs from an external feed (a JSON or CSV URL, a Google Sheet published as CSV, or an RSS/Atom feed), polled on an interval. The generated component polls and updates itself and keeps the last good values on screen if a refresh fails. Ready-to-use example feeds are built in so you can try it instantly.
+- Code editor: Monaco-based editing of the OGraf manifest and the generated web component, with live validation against the bundled OGraf v1 JSON Schema.
+- Preview: play, stop, step, and update the graphic with sample data exactly as a renderer would.
+- Export and import: download a portable `.ograf.zip` bundle (manifest plus component) or the raw spec files, and re-import a bundle, manifest, or separate files.
 
-## Getting Started
+## Getting started
 
-### Prerequisites
+Requires Node.js 16 or later and a modern browser (Chrome, Firefox, Safari, or Edge).
 
-- Node.js (version 16 or higher)
-- Modern web browser (Chrome, Firefox, Safari, or Edge)
+```bash
+npm install
+npm run dev
+```
 
-### Installation
+Then open http://localhost:3000.
 
-1. Clone or download this repository
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
-
-4. Open your browser to `http://localhost:3000`
+New here? Follow [GETTING_STARTED.md](GETTING_STARTED.md), a hands-on, build-along guide that walks you through creating, animating, previewing, live-data binding, and exporting your first template.
 
 ## Usage
 
-### Creating Your First Template
+1. Create a template and choose a type: Lower Third, Title, Bug, or Custom.
+2. Add and arrange elements in the visual editor, and bind dynamic values with `{{tokens}}` in the data inputs.
+3. Animate elements with the timeline presets, or open the timeline panel for keyframe-level control.
+4. Optionally add steps for builds and reveals, or bind inputs to a live data feed (a built-in example feed is the quickest way to try this).
+5. Preview with sample data, then export the template as an `.ograf.zip` bundle.
 
-1. Click "Create Your First Template" or "New Template"
-2. Choose a template type:
-   - **Lower Third**: Name and title overlays
-   - **Title**: Full-screen title cards
-   - **Bug**: Small station logos/branding
-   - **Custom**: Start from scratch
+## OGraf compliance
 
-3. Fill in the template details and click "Create"
+The editor generates templates that conform to the [EBU OGraf v1 specification](https://ograf.ebu.io/v1/specification/docs/Specification.html).
 
-### Visual Editor
+- Manifest: a spec-clean `<id>.ograf.json` with the required fields (`$schema`, `id`, `name`, `main`, `supportsRealTime`/`supportsNonRealTime`) and honest `actionDurations`. Editor-only authoring data is stored under `v_` vendor keys, so the manifest stays `additionalProperties: false` valid.
+- Component: an ES module exporting a custom element with the OGraf lifecycle methods (`load`, `dispose`, `playAction`, `stopAction`, `updateAction`, `customAction`), each taking a params object and returning a status. Animations resolve when they actually finish and honor `skipAnimation`.
+- Runtime data is escaped before rendering, and image sources are restricted to `http(s)` and `data:image` URLs.
 
-- **Add Elements**: Use the toolbar to add text, images, rectangles, or circles
-- **Move Elements**: Click and drag elements to reposition them
-- **Resize Elements**: Select an element and drag the corner handles
-- **Delete Elements**: Select an element and press Delete key
+The editor validates the manifest in-app against a bundled copy of the OGraf v1 JSON Schema, so the validity indicator reflects the real specification rather than a hand-rolled check. Validate independently before air as described below.
 
-### Property Panel
+## Verifying an export
 
-- **Element Properties**: Modify position, size, and content of selected elements
-- **Style Properties**: Change colors, fonts, borders, and other visual styles
-- **Template Properties**: Configure data inputs for your template
+Before trusting a template on air, verify the export independently. Validate against the Graphics part of the spec (stable), not the Control/Server API (still draft).
 
-### Preview
+1. Schema validation. The manifest carries a `$schema` reference, so it validates machine-side:
 
-- **Data Inputs**: Enter sample data to see how your template will look
-- **Play/Stop**: Test template animations and transitions
-- **Update**: Refresh preview with new data
+   ```bash
+   npx ajv-cli validate \
+     -s https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json \
+     -d "my-graphic.ograf.json" --spec=draft2020
+   ```
 
-### Code Editor
+   Editors with JSON-schema support (such as VS Code) also pick up the `$schema` reference for inline validation.
 
-- **Manifest Tab**: Edit the OGraf manifest JSON directly
-- **Component Tab**: Modify the Web Component implementation
-- **Validation**: Real-time validation of your code
+2. Reference checker. SuperFlyTV's [ograf-devtool](https://ograf-devtool.superfly.tv) loads a graphic from local disk, flags common compliance mistakes, and exercises play, stop, update, and custom actions.
 
-### Export/Import
-
-- **Export**: Save templates as OGraf-compatible files
-- **Import**: Load existing OGraf templates
-- **Formats**: Support for JSON and OGraf bundle formats
-
-## OGraf Specification
-
-This editor implements the EBU OGraf v1 specification for HTML-based broadcast graphics. Templates created with this editor are compatible with OGraf-compliant rendering systems.
-
-### Template Structure
-
-Each template consists of:
-- **Manifest** (`.ograf.json`): Metadata and schema definition
-- **Web Component** (`.mjs`): HTML/CSS/JavaScript implementation
-
-### Required Methods
-
-All OGraf templates implement these methods:
-- `load()`: Initialize the graphic
-- `dispose()`: Clean up resources
-- `playAction()`: Show/animate the graphic
-- `stopAction()`: Hide the graphic
-- `updateAction(data)`: Update with new data
-- `customAction(action, data)`: Handle custom actions
-
-## Browser Compatibility
-
-- Chrome 80+
-- Firefox 75+
-- Safari 13+
-- Edge 80+
+3. Real renderer. Import the export into an independent renderer such as [SPX Graphics](https://www.spx.graphics/) and confirm it plays out.
 
 ## Development
 
-### Project Structure
+```bash
+npm run dev      # Start the dev server
+npm run build    # Production build
+npm run preview  # Preview the production build
+npm run lint     # ESLint
+npm test         # Run the test suite
+```
 
 ```
 src/
-├── components/          # UI components
-│   ├── VisualEditor.js   # Drag-and-drop editor
-│   ├── PropertyPanel.js  # Element properties
-│   ├── PreviewEngine.js  # Template preview
-│   └── CodeEditor.js     # Code editing
-├── models/              # Data models
-│   └── OGrafTemplate.js  # Template structure
-├── services/            # Business logic
-│   ├── TemplateManager.js      # Template CRUD
-│   └── ExportImportService.js  # File operations
-├── styles/              # CSS styles
-│   ├── main.css         # Base styles
-│   └── components.css   # Component styles
-└── main.js              # Application entry point
-```
-
-### Build Commands
-
-```bash
-npm run dev      # Start development server
-npm run build    # Build for production
-npm run preview  # Preview production build
-npm run lint     # Run ESLint
-npm run typecheck # Run TypeScript checks
+  components/   VisualEditor, PropertyPanel, PreviewEngine, CodeEditor, TimelinePanel
+  models/       OGrafTemplate (template structure, manifest, generated component)
+  services/     TemplateManager, ExportImportService, SchemaValidator
+  data/         Built-in live-data example feeds
+  spec/         Bundled EBU OGraf v1 JSON Schema (offline validation)
+  utils/        zip (bundle export/import)
+  styles/       CSS
+  main.js       Application entry point
 ```
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
-5. Submit a pull request
+Fork the repository, create a feature branch, and open a pull request. Keep `npm run lint` and `npm run build` green and add tests for behavior changes.
 
 ## License
 
-MIT License - see LICENSE file for details
+MIT. See [LICENSE](LICENSE).
 
 ## Resources
 
-- [EBU OGraf Specification](https://ograf.ebu.io/)
-- [OGraf GitHub Repository](https://github.com/ebu/ograf)
+- [EBU OGraf specification](https://ograf.ebu.io/)
+- [OGraf on GitHub](https://github.com/ebu/ograf)
 - [EBU Technology & Innovation](https://tech.ebu.ch/)
-
-## Support
-
-For issues and questions:
-- Check the documentation at [ograf.ebu.io](https://ograf.ebu.io/)
-- Review existing issues in the repository
-- Create a new issue with detailed information
-
----
-
-Built with ❤️ for the broadcast community

@@ -77,3 +77,13 @@ jspm_packages/
 
 # Serverless directories
 .serverless
+
+# Claude Code agent-team runtime state (not committed)
+.claude
+CLAUDE.md
+
+#
+docs
+
+# Local verification screenshots / artifacts (not committed)
+.review-artifacts
